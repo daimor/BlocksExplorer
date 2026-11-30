@@ -1,4 +1,4 @@
-FROM node:12-slim
+FROM node:20-slim
 
 # RUN apk update && apk add git
 
@@ -6,7 +6,7 @@ WORKDIR /opt/app
 
 COPY package.json package-lock.json ./
 
-RUN npm install
+RUN npm ci
 
 ENV PATH="$PATH:./node_modules/.bin"
 

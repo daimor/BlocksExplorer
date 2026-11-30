@@ -1,3 +1,4 @@
+var _ = require('lodash');
 var $ = require('jquery');
 var joint = require('jointjs');
 require('./joint.shapes.blocks')

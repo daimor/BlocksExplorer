@@ -1,10 +1,9 @@
 'use strict';
-var webpack = require('webpack');
-var path = require('path');
-var HtmlWebpackPlugin = require('html-webpack-plugin');
+const path = require('path');
+const HtmlWebpackPlugin = require('html-webpack-plugin');
 
 const db_host = process.env['DB_HOST'] || 'localhost';
-const db_port = process.env['DB_PORT'] || 57772;
+const db_port = process.env['DB_PORT'] || 52773;
 
 module.exports = {
   mode: 'development',
@@ -13,42 +12,15 @@ module.exports = {
   output: {
     path: path.resolve(__dirname, 'build'),
     filename: '[name].bundle.js',
-    sourceMapFilename: '[name].map',
-    chunkFilename: '[id].chunk.js'
+    chunkFilename: '[id].chunk.js',
+    clean: true
   },
   module: {
     rules: [
-      //     {
-      //       test: /\.js$/,
-      //       exclude: /(node_modules|bower_components)/,
-      //       loader: 'babel-loader'
-      //     },
       {
         test: /\.scss$/,
-        use: [
-          {
-            loader: 'style-loader' // creates style nodes from JS strings
-          },
-          {
-            loader: 'css-loader' // translates CSS into CommonJS
-          },
-          {
-            loader: 'sass-loader' // compiles Sass to CSS
-          }
-        ]
+        use: ['style-loader', 'css-loader', 'sass-loader']
       }
-      //     {
-      //       test: /\.css$/,
-      //       use: ExtractTextPlugin.extract({
-      //         fallback: 'style-loader',
-      //         use: ['css-loader', 'postcss-loader']
-
-      //       })
-      //     },
-      //     {
-      //       test: /\.html$/,
-      //       loader: 'html-loader'
-      //     },
     ]
   },
   optimization: {
@@ -57,44 +29,23 @@ module.exports = {
     }
   },
   plugins: [
-    // new ExtractTextPlugin({
-    //   filename: 'styles.css',
-    //   allChunks: true
-    // }),
     new HtmlWebpackPlugin({
-      template: './index.html',
-      chunksSortMode: 'dependency'
+      template: './index.html'
     })
-    // new webpack.optimize.CommonsChunkPlugin({
-    //   name: ['main']
-    // }),
-    // new webpack.optimize.CommonsChunkPlugin({
-    //   minChunks: Infinity,
-    //   name: 'inline',
-    //   filename: 'inline.js',
-    //   sourceMapFilename: 'inline.map'
-    // })
   ],
-  node: {
-    fs: 'empty',
-    global: true,
-    crypto: 'empty',
-    module: false,
-    clearImmediate: false,
-    setImmediate: false
-  },
   devServer: {
-    inline: true,
-    allowedHosts: ['blocks.localtest.me'],
-    proxy: {
-      '/rest': {
+    allowedHosts: 'all',
+    proxy: [
+      {
+        context: ['/rest'],
         target: `http://${db_host}:${db_port}/blocks`
       },
-      '/websocket': {
+      {
+        context: ['/websocket'],
         target: `ws://${db_host}:${db_port}/blocks`,
         changeOrigin: true,
         ws: true
       }
-    }
+    ]
   }
 };

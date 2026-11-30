@@ -1,13 +1,12 @@
 ARG CACHE_VERSION=2018.1
-FROM node:8-alpine AS web
+FROM node:20-alpine AS web
 
 WORKDIR /opt/blocks/
 
 COPY web ./
 
-RUN npm install \
- && export PATH="$PATH:./node_modules/.bin" \
- && webpack --mode production
+RUN npm ci \
+ && npm run build:prod
 
 FROM daimor/intersystems-cache:${CACHE_VERSION}
 

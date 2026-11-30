@@ -1,3 +1,4 @@
+var _ = require('lodash');
 var $ = require('jquery');
 var joint = require('jointjs');
 var V = joint.V
