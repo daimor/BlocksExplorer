@@ -117,6 +117,35 @@ docker run -v `pwd`/out:/out daimor/blocksexplorer:iris generate /usr/irissys/mg
 
 For large databases, would not recommend to use have too big cellSize.
 
+### `blocksmap`: map generator in Rust
+
+The map is drawn by [`blocksmap`](blocksmap), a standalone program that reads the database file
+(`IRIS.DAT`) directly. It needs neither a running instance, nor a license, nor ImageMagick, and is much
+faster than walking the blocks through IRIS. The `generate` command above uses it in the IRIS image.
+
+```
+cd blocksmap && cargo build --release
+./target/release/blocksmap /path/to/db/IRIS.DAT -o out --cell-size 5 --cell-space 1 --show-fill --bmp
+```
+
+| Option | Meaning |
+|--------|---------|
+| `<database>` | `IRIS.DAT` / `CACHE.DAT`, or the directory that contains it |
+| `-o, --output` | folder for `BlocksMap.png` (default: current folder) |
+| `--cell-size`, `--cell-space`, `--show-fill` | same as `cellSize`, `cellSpace`, `showFill` above |
+| `--bmp`, `--no-png` | also write / skip the BMP |
+| `--stats` | print the number of blocks per global, then a summary of used, system and free space; draws nothing unless `-o` or `--bmp` is also given |
+| `--dump FILE` | write `block\|global\|fill` for every mapped block instead of drawing |
+
+The picture is the same as before: BMP files are byte for byte identical to the ones `Blocks.BlocksMap`
+produced, PNG files are pixel for pixel identical to the converted ones (red and blue are swapped
+compared to what you might expect; that is how the old generator wrote the file and it is kept on purpose).
+Scanning takes well under a second for the system databases and about 20 seconds for a 10 GB database
+(1.3 million blocks) read cold from disk.
+
+The block size (8, 16, 32 or 64 KB) is read from the database label. How the blocks are decoded is described in
+[docs/DATABASE_FORMAT.md](docs/DATABASE_FORMAT.md). Encrypted databases cannot be read.
+
 ### Useful Links
 
 There you can find more about database internals, and how to use this tool.

@@ -30,6 +30,14 @@ if [ "${COMMAND,,}" = "generate" ]; then
   ShowFill=${3:-0}
   DATABASE=${DATABASE:-/db}
 
+  if [ -x /usr/local/bin/blocksmap ]; then
+    # Reads the database file directly, no running instance needed
+    args=(--cell-size "$CellSize" --cell-space "$CellSpace" --bmp -o "$OutputFolder")
+    [ "$ShowFill" != "0" ] && args+=(--show-fill)
+    mkdir -p "$OutputFolder"
+    exec /usr/local/bin/blocksmap "$DATABASE" "${args[@]}"
+  fi
+
   echo
   echo "Starting server..."
   $CCONTROL start $ISC_PACKAGE_INSTANCENAME quietly

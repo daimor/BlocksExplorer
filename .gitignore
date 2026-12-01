@@ -3,3 +3,5 @@ dist
 /temp/
 build
 out
+
+blocksmap/target

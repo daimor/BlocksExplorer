@@ -7,6 +7,15 @@ COPY web ./
 RUN npm ci \
  && npm run build:prod
 
+FROM rust:1-slim AS blocksmap
+
+WORKDIR /src
+
+COPY blocksmap/Cargo.toml blocksmap/Cargo.lock ./
+COPY blocksmap/src ./src
+
+RUN cargo build --release
+
 FROM intersystemsdc/iris-community
 
 WORKDIR /opt/blocks
@@ -19,6 +28,8 @@ RUN chown ${ISC_PACKAGE_MGRUSER}:${ISC_PACKAGE_IRISGROUP} ${PWD} && \
     rm -rf /var/lib/apt/lists/*
 
 USER irisowner
+
+COPY --from=blocksmap /src/target/release/blocksmap /usr/local/bin/blocksmap
 
 COPY ./server/src/ ./src
 COPY --from=web /opt/blocks/build/ /usr/irissys/csp/blocks/

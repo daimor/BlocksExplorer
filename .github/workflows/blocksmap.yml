@@ -1,0 +1,24 @@
+name: blocksmap
+on:
+  push:
+    paths:
+      - 'blocksmap/**'
+      - '.github/workflows/blocksmap.yml'
+  pull_request:
+    paths:
+      - 'blocksmap/**'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: blocksmap
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: blocksmap
+      - run: cargo test --locked
+      - run: cargo build --release --locked

@@ -1,0 +1,17 @@
+[package]
+name = "blocksmap"
+version = "0.1.0"
+edition = "2021"
+description = "Fast block map generator for InterSystems IRIS / Caché database files"
+license = "MIT"
+repository = "https://github.com/daimor/BlocksExplorer"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+memmap2 = "0.9"
+png = "0.17"
+
+[profile.release]
+lto = true
+codegen-units = 1
