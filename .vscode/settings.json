@@ -1,7 +1,9 @@
 {
   "objectscript.conn": {
-    "active": true,
+    "active": false,
     "ns": "BLOCKS",
+    "username": "_SYSTEM",
+    "password": "SYS",
     "docker-compose": {
       "service": "server"
     },

@@ -10,7 +10,6 @@ services:
     volumes:
 #      - ~/iris.key:/usr/irissys/mgr/iris.key
       - ./server/src:/opt/blocks/src
-      - ./IRIS.DAT:/opt/demo/IRIS.DAT
   web:
     environment:
       - DB_PORT=52773

@@ -5,3 +5,5 @@ build
 *.md
 
 blocksmap/target
+*.DAT
+out
