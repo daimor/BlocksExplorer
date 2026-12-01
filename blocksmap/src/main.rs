@@ -1,6 +1,7 @@
 use anyhow::{bail, Result};
 use blocksmap::db::Database;
 use blocksmap::render::{write_bmp, write_png, Image, Options};
+use blocksmap::stats;
 use blocksmap::walk::{scan, BlockMap};
 use clap::Parser;
 use std::path::PathBuf;
@@ -33,41 +34,77 @@ struct Args {
     /// Print blocks per global and a space summary. Draws nothing unless -o or --bmp is given.
     #[arg(long)]
     stats: bool,
+    /// With --stats: only list this many globals (largest first).
+    #[arg(long, value_name = "N")]
+    top: Option<usize>,
     /// Write `block|global|fill` for every mapped block to this file instead of drawing.
     #[arg(long, value_name = "FILE")]
     dump: Option<PathBuf>,
 }
 
-/// Summary of how the blocks are used: owned by globals, system blocks, and free.
-fn print_space(db: &Database, map: &BlockMap) {
-    let bs = db.block_size;
-    let (mut owned, mut system, mut free) = (0u64, 0u64, 0u64);
-    let mut slack = 0u64; // unused bytes inside blocks that belong to a global
-    for n in 1..=db.blocks {
-        if map.get(n).is_some() {
-            owned += 1;
-            if db.block_type(n) != 24 {
-                slack += (bs - db.used_bytes(n)) as u64;
-            }
-        } else if n == 1 || matches!(db.block_type(n), 9 | 16) {
-            system += 1;
-        } else {
-            free += 1;
-        }
+fn print_stats(db: &Database, map: &BlockMap, top: Option<usize>) {
+    let st = stats::compute(db, map);
+    let bs = st.block_size;
+    let mib = |bytes: u64| bytes as f64 / (1 << 20) as f64;
+    let mut rows: Vec<_> = map.globals.iter().zip(&st.globals).collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r.1.blocks));
+    println!(
+        "{:>10} {:>10} {:>6} {:>7} {:>9} {:>11}  global",
+        "blocks", "MiB", "fill%", "frag%", "avg jump", "reclaim MiB"
+    );
+    let shown = top.unwrap_or(rows.len());
+    for (name, g) in rows.iter().take(shown) {
+        println!(
+            "{:>10} {:>10.1} {:>6.1} {:>7.1} {:>9.0} {:>11.1}  {name}",
+            g.blocks,
+            mib(g.bytes(bs)),
+            g.fill(bs),
+            g.fragmentation(),
+            g.average_jump(),
+            mib(g.reclaimable_blocks(bs) * bs as u64),
+        );
     }
+    if shown < rows.len() {
+        println!("{:>10}  ... {} more globals (see --top)", "", rows.len() - shown);
+    }
+
     let total = db.blocks as u64;
-    let mib = |blocks: u64| blocks * bs as u64 / (1 << 20);
     let pct = |v: u64| 100.0 * v as f64 / total.max(1) as f64;
     println!();
-    println!("{owned:>10}  blocks in globals ({} MiB, {:.1}%)", mib(owned), pct(owned));
-    println!("{system:>10}  system blocks: label, allocation map, catalog ({} MiB)", mib(system));
-    println!("{free:>10}  free blocks ({} MiB, {:.1}%)", mib(free), pct(free));
-    println!("{total:>10}  total ({} MiB)", mib(total));
+    println!("{:>10}  blocks in globals ({:.1} MiB, {:.1}%)", st.owned, mib(st.owned * bs as u64), pct(st.owned));
+    println!("{:>10}  system blocks: label, allocation map, catalog", st.system);
+    println!("{:>10}  free blocks ({:.1} MiB, {:.1}%)", st.free, mib(st.free * bs as u64), pct(st.free));
+    println!("{total:>10}  total ({:.1} MiB, {} KB blocks)", mib(total * bs as u64), bs / 1024);
+
+    println!();
+    println!("reclaimable space");
     println!(
-        "{:>10}  MiB unused inside blocks of globals ({:.1}% of their size)",
-        slack >> 20,
-        100.0 * slack as f64 / (owned.max(1) * bs as u64) as f64
+        "{:>10.1} MiB  free blocks at the end of the file (a truncate could return them)",
+        mib(st.trailing_free * bs as u64)
     );
+    println!(
+        "{:>10.1} MiB  free blocks inside the file (reused by new data, not returned)",
+        mib((st.free - st.trailing_free) * bs as u64)
+    );
+    println!(
+        "{:>10.1} MiB  unused bytes inside blocks of globals ({:.1}% of their size)",
+        mib(st.slack),
+        100.0 * st.slack as f64 / (st.owned.max(1) * bs as u64) as f64
+    );
+    println!(
+        "{:>10.1} MiB  estimate: blocks freed by compacting every global to {}% fill",
+        mib(st.reclaimable_blocks() * bs as u64),
+        stats::PACK_TARGET_PERCENT
+    );
+
+    println!();
+    println!("block fill (blocks that are not big strings)");
+    let max = st.fill_histogram.iter().copied().max().unwrap_or(0).max(1);
+    for (i, &c) in st.fill_histogram.iter().enumerate() {
+        let label = if i == 10 { "   100%".to_string() } else { format!("{:>3}-{:>2}%", i * 10, i * 10 + 9) };
+        let bar = "#".repeat((c * 40 / max) as usize);
+        println!("{label}  {c:>10}  {bar}");
+    }
 }
 
 fn main() -> Result<()> {
@@ -87,13 +124,7 @@ fn main() -> Result<()> {
     }
 
     if args.stats {
-        let counts = map.counts();
-        let mut rows: Vec<_> = map.globals.iter().zip(counts).collect();
-        rows.sort_by_key(|r| std::cmp::Reverse(r.1));
-        for (g, c) in rows {
-            println!("{c:>10}  {g}");
-        }
-        print_space(&db, &map);
+        print_stats(&db, &map, args.top);
     }
 
     if let Some(path) = &args.dump {
