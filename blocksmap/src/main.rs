@@ -1,8 +1,10 @@
 use anyhow::{bail, Result};
 use blocksmap::db::Database;
 use blocksmap::render::{write_bmp, write_png, Image, Options};
+use blocksmap::json_string;
+use blocksmap::progress::Reporter;
 use blocksmap::stats;
-use blocksmap::walk::{scan, BlockMap};
+use blocksmap::walk::{scan_with, BlockMap};
 use clap::Parser;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -37,6 +39,16 @@ struct Args {
     /// With --stats: only list this many globals (largest first).
     #[arg(long, value_name = "N")]
     top: Option<usize>,
+    /// Write the map as JSON for the web UI to this file (`-` for stdout) instead of drawing.
+    #[arg(long, value_name = "FILE")]
+    json: Option<PathBuf>,
+    /// With --json: draw at most this many cells; when the database has more blocks, each cell
+    /// stands for a run of blocks (the global with most blocks in it, fill averaged).
+    #[arg(long, value_name = "N")]
+    max_cells: Option<u32>,
+    /// Keep this JSON file updated with the scan progress; the scan stops when the file is deleted.
+    #[arg(long, value_name = "FILE")]
+    progress: Option<PathBuf>,
     /// Write `block|global|fill` for every mapped block to this file instead of drawing.
     #[arg(long, value_name = "FILE")]
     dump: Option<PathBuf>,
@@ -107,11 +119,74 @@ fn print_stats(db: &Database, map: &BlockMap, top: Option<usize>) {
     }
 }
 
+/// `{"blockSize":..,"blocks":..,"globals":[{"global":name,"blocks":[[block,fill],..]},..]}`: every
+/// global of the catalog in order, also those without blocks, so the UI can assign colours by position.
+///
+/// With `max_cells` smaller than the block count the blocks are grouped: `group` blocks per cell, and
+/// the numbers in `blocks` are cell numbers (1-based) instead of block numbers. A cell belongs to the
+/// global that owns most of its blocks; its fill is the average over all of its blocks, free ones
+/// counting as empty.
+fn write_json(
+    db: &Database,
+    map: &BlockMap,
+    path: &std::path::Path,
+    max_cells: Option<u32>,
+) -> Result<()> {
+    use std::io::Write;
+    let group = match max_cells {
+        Some(m) if m > 0 && db.blocks > m => db.blocks.div_ceil(m),
+        _ => 1,
+    };
+    let per_global = map.grouped(group);
+    let mut out: Box<dyn Write> = if path.as_os_str() == "-" {
+        Box::new(std::io::BufWriter::new(std::io::stdout().lock()))
+    } else {
+        Box::new(std::io::BufWriter::new(std::fs::File::create(path)?))
+    };
+    write!(
+        out,
+        "{{\"blockSize\":{},\"blocks\":{},\"group\":{group},\"cells\":{},\"globals\":[",
+        db.block_size,
+        db.blocks,
+        db.blocks.div_ceil(group)
+    )?;
+    for (i, (name, blocks)) in map.globals.iter().zip(&per_global).enumerate() {
+        if i > 0 {
+            out.write_all(b",")?;
+        }
+        write!(out, "{{\"global\":{},\"blocks\":[", json_string(name))?;
+        for (j, (n, fill)) in blocks.iter().enumerate() {
+            if j > 0 {
+                out.write_all(b",")?;
+            }
+            write!(out, "[{n},{fill}]")?;
+        }
+        out.write_all(b"]}")?;
+    }
+    out.write_all(b"]}\n")?;
+    out.flush()?;
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
+    let mut reporter = Reporter::new(args.progress.clone());
+    match run(&args, &mut reporter) {
+        Ok(()) => {
+            reporter.finish();
+            Ok(())
+        }
+        Err(e) => {
+            reporter.fail(&format!("{e:#}"));
+            Err(e)
+        }
+    }
+}
+
+fn run(args: &Args, reporter: &mut Reporter) -> Result<()> {
     let t = Instant::now();
-    let db = Database::open(&args.database)?;
-    let map = scan(&db);
+    let db = Database::open_with(&args.database, &mut |d, n| reporter.update("index", d, n))?;
+    let map = scan_with(&db, &mut |d, n| reporter.update("walk", d, n));
     eprintln!(
         "{} blocks, {} globals, {} blocks mapped, scanned in {:.2?}",
         db.blocks,
@@ -138,11 +213,15 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    if let Some(path) = &args.json {
+        return write_json(&db, &map, path, args.max_cells);
+    }
+
     // `--stats` alone is the fast path: scan, print, no image.
     if args.stats && args.output.is_none() && !args.bmp {
         return Ok(());
     }
-    let output = args.output.unwrap_or_else(|| PathBuf::from("."));
+    let output = args.output.clone().unwrap_or_else(|| PathBuf::from("."));
     if !output.is_dir() {
         bail!("output directory {} does not exist", output.display());
     }

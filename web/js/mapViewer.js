@@ -9,6 +9,12 @@ $.expr[':'].textEquals = $.expr.createPseudo(function(arg) {
 var MapViewer = function(app, container) {
   var self = this;
 
+  // Databases with more blocks than this are drawn grouped: one cell stands for several blocks.
+  this.maxCells = 60000;
+  this.group = 1;
+  this.pending = false;
+  this.progressBlock = $('#map .mapProgress');
+
   this.maxCellSize = 15;
   this.minCellSize = 8;
   this.cellSize = 0;
@@ -62,7 +68,12 @@ MapViewer.prototype.init = function() {
     var block = (Math.ceil(y / cellSize) - 1) * self.cols + Math.ceil(x / cellSize);
     var globalName = findGLobal(x, y);
 
-    self.app.blockInfo.text(`Block # ${block} - ${globalName}`);
+    if (self.group > 1) {
+      var from = (block - 1) * self.group + 1;
+      self.app.blockInfo.text(`Blocks ${from} - ${from + self.group - 1} - ${globalName}`);
+    } else {
+      self.app.blockInfo.text(`Block # ${block} - ${globalName}`);
+    }
   });
 
   const highlightGlobal = globalName => {
@@ -107,6 +118,68 @@ MapViewer.prototype.initWS = function() {
   self.app.ws.bind('blocks_map', function(data) {
     self.loadMap(data);
   });
+
+  // Progress of the `blocksmap` scan that the server runs in the background.
+  self.app.ws.bind('map_progress', function(info) {
+    if (!self.pending) return;
+    var text = info.phase === 'walk' ? 'Following the globals' : 'Reading block headers';
+    var fraction = info.total > 0 ? info.done / info.total : 0;
+    self.showProgress(text, fraction, info.total > 0 ? info.done + ' / ' + info.total + ' blocks' : '');
+  });
+
+  self.app.ws.bind('map_done', function(data) {
+    if (!self.pending) return;
+    self.pending = false;
+    var ticket = self.ticket;
+    self.showProgress('Loading the map', 1, '');
+    $.ajax({ url: 'rest/map', type: 'GET', data: { job: data.job }, dataType: 'json' })
+      .done(function(map) {
+        if (ticket !== self.ticket) return;
+        self.hideProgress();
+        self.render(map, self.blocks);
+      })
+      .fail(function() {
+        if (ticket !== self.ticket) return;
+        self.showProgress('Could not load the map', 0, '');
+      });
+  });
+
+  self.app.ws.bind('map_error', function(data) {
+    if (!self.pending) return;
+    self.pending = false;
+    self.showProgress('Scan failed: ' + (data && data.message ? data.message : 'unknown error'), 0, '');
+  });
+
+  // The server has no `blocksmap`: collect the map block by block, as before.
+  self.app.ws.bind('map_unavailable', function() {
+    if (!self.pending) return;
+    self.pending = false;
+    self.hideProgress();
+    self.getOverWebSocket(self.directory, self.blocks);
+  });
+};
+
+MapViewer.prototype.showProgress = function(text, fraction, detail) {
+  this.progressBlock.show();
+  this.progressBlock.find('.text').text(text);
+  this.progressBlock.find('.detail').text(detail || '');
+  this.progressBlock.find('.bar > div').css('width', Math.round(Math.min(Math.max(fraction, 0), 1) * 100) + '%');
+};
+
+MapViewer.prototype.hideProgress = function() {
+  this.progressBlock.hide();
+};
+
+/** Draws a map that `blocksmap` produced (plain, or grouped for large databases). */
+MapViewer.prototype.render = function(map, blocks) {
+  this.group = map.group || 1;
+  this.initCanvas(map.cells || map.blocks || blocks);
+  this.initColors(
+    map.globals.map(function(g) {
+      return { print: '^' + g.global };
+    })
+  );
+  this.loadMap(map.globals);
 };
 
 MapViewer.prototype.loadMap = function(data) {
@@ -125,7 +198,7 @@ MapViewer.prototype.loadMap = function(data) {
       }
       var count = parseInt(legend.attr('data-count')) || 0;
       var globalFill = parseInt(legend.attr('data-fill')) || 0;
-      count += glob.blocks.length;
+      count += glob.blocks.length * self.group;
       legend.attr('data-count', count);
       legend.css('order', count);
       var canvas = self.canvases[globalName] || self.canvas;
@@ -151,6 +224,15 @@ MapViewer.prototype.loadMap = function(data) {
 
 MapViewer.prototype.reset = function() {
   var self = this;
+  if (this.pending) {
+    // The server stops the scan and removes what it left behind.
+    this.pending = false;
+    try {
+      this.app.ws.send('map_cancel', {});
+    } catch (e) {}
+  }
+  this.group = 1;
+  this.hideProgress();
   this.context.clearRect(0, 0, this.canvas.width, this.canvas.height);
   this.legendBlock.empty();
   this.colors = [];
@@ -168,6 +250,40 @@ MapViewer.prototype.reset = function() {
 MapViewer.prototype.get = function(directory, blocks) {
   var self = this;
   this.reset();
+  this.directory = directory;
+  this.blocks = blocks;
+  // A slow answer for a database that is no longer selected must not be drawn.
+  var ticket = (this.ticket = (this.ticket || 0) + 1);
+
+  // Best: the server scans in the background with `blocksmap` and reports progress over the
+  // WebSocket (large databases take a while).
+  if (this.app.ws.isOpen()) {
+    this.pending = true;
+    this.showProgress('Starting', 0, '');
+    this.app.ws.send('map_start', { directory: directory, maxCells: this.maxCells });
+    return;
+  }
+
+  // The socket is not ready yet: ask for the whole map in one request, without progress.
+  $.ajax({
+    url: 'rest/map',
+    type: 'GET',
+    data: { directory: directory, maxCells: this.maxCells },
+    dataType: 'json'
+  })
+    .done(function(map) {
+      if (ticket !== self.ticket) return;
+      self.render(map, blocks);
+    })
+    .fail(function() {
+      if (ticket !== self.ticket) return;
+      self.getOverWebSocket(directory, blocks);
+    });
+};
+
+/** The old way: walk the blocks through IRIS. Used when `blocksmap` is not available. */
+MapViewer.prototype.getOverWebSocket = function(directory, blocks) {
+  var self = this;
   this.app.load(
     'rest/block/3',
     {

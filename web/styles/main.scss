@@ -249,6 +249,30 @@ ul.mapLegend > li {
   cursor: pointer;
 }
 
+#map .mapProgress {
+  display: none;
+  position: absolute;
+  top: 20px;
+  left: 20px;
+  right: 20px;
+  z-index: 5;
+  font-family: monospace;
+  font-size: 13px;
+  .bar {
+    height: 8px;
+    margin: 6px 0;
+    background: #e4e4e4;
+    border-radius: 4px;
+    overflow: hidden;
+    > div {
+      height: 100%;
+      width: 0;
+      background: #3a8dde;
+      transition: width 0.2s;
+    }
+  }
+}
+
 #map .mask {
   background-color: rgba(255, 255, 255, 0.8);
   position: absolute;

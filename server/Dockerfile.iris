@@ -1,5 +1,14 @@
 # ARG IRIS_VERSION=2020.1.0.202.0
 # FROM store/intersystems/iris-community:${IRIS_VERSION}
+FROM rust:1-slim AS blocksmap
+
+WORKDIR /src
+
+COPY blocksmap/Cargo.toml blocksmap/Cargo.lock ./
+COPY blocksmap/src ./src
+
+RUN cargo build --release
+
 FROM intersystemsdc/iris-community
 
 WORKDIR /opt/blocks
@@ -13,7 +22,9 @@ RUN chown ${ISC_PACKAGE_MGRUSER}:${ISC_PACKAGE_IRISGROUP} ${PWD} && \
 
 USER irisowner
 
-COPY ./src/ ./src
+COPY --from=blocksmap /src/target/release/blocksmap /usr/local/bin/blocksmap
+
+COPY ./server/src/ ./src
 
 RUN iris start $ISC_PACKAGE_INSTANCENAME quietly && \
     /bin/echo -e "" \

@@ -63,6 +63,10 @@ export class FancyWebSocket {
 
   }
 
+  isOpen() {
+    return this.conn.readyState === WebSocket.OPEN
+  }
+
   dispatch(event_name, message) {
     var chain = this.callbacks[event_name]
     if (typeof chain === 'undefined') return // no callbacks for this event

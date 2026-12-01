@@ -55,6 +55,45 @@ impl BlockMap {
         self.owner.iter().filter(|&&o| o != 0).count()
     }
 
+    /// `(cell, fill)` pairs per global, in `globals` order, where each cell covers `group` blocks
+    /// (cell `c` is blocks `(c-1)*group+1 ..= c*group`). With `group == 1` a cell is a block.
+    ///
+    /// A cell goes to the global that owns most of its blocks (the lower index on a tie). Its fill is
+    /// the average over all blocks of the cell, free ones counting as empty. Cells without any
+    /// block of a global are left out.
+    pub fn grouped(&self, group: u32) -> Vec<Vec<(u32, u8)>> {
+        let group = group.max(1);
+        let mut out: Vec<Vec<(u32, u8)>> = vec![Vec::new(); self.globals.len()];
+        if group == 1 {
+            for n in 1..=self.blocks {
+                if let Some((g, fill)) = self.get(n) {
+                    out[g as usize].push((n, fill));
+                }
+            }
+            return out;
+        }
+        // (global, blocks) of the current cell; a handful of entries at most in practice.
+        let mut tally: Vec<(u32, u32)> = Vec::new();
+        let mut fill_sum = 0u64;
+        for n in 1..=self.blocks {
+            if let Some((g, fill)) = self.get(n) {
+                fill_sum += fill as u64;
+                match tally.iter_mut().find(|t| t.0 == g) {
+                    Some(t) => t.1 += 1,
+                    None => tally.push((g, 1)),
+                }
+            }
+            if (n - 1) % group == group - 1 || n == self.blocks {
+                if let Some(&(g, _)) = tally.iter().max_by_key(|t| (t.1, std::cmp::Reverse(t.0))) {
+                    out[g as usize].push(((n - 1) / group + 1, (fill_sum / group as u64) as u8));
+                }
+                tally.clear();
+                fill_sum = 0;
+            }
+        }
+        out
+    }
+
     /// Number of blocks per global, in `globals` order.
     pub fn counts(&self) -> Vec<u64> {
         let mut c = vec![0u64; self.globals.len()];
@@ -134,8 +173,11 @@ fn nodes(b: &[u8]) -> impl Iterator<Item = Node> + '_ {
     })
 }
 
-struct Scanner<'a> {
+struct Scanner<'a, 'p> {
     db: &'a Database,
+    /// Blocks claimed so far, for progress reports.
+    claimed: u64,
+    progress: &'p mut dyn FnMut(u64, u64),
     owner: Vec<u32>,
     fill: Vec<u8>,
     globals: Vec<String>,
@@ -144,9 +186,16 @@ struct Scanner<'a> {
 }
 
 pub fn scan(db: &Database) -> BlockMap {
+    scan_with(db, &mut |_, _| {})
+}
+
+/// Like [`scan`], calling `progress(blocks claimed, total blocks)` now and then.
+pub fn scan_with(db: &Database, progress: &mut dyn FnMut(u64, u64)) -> BlockMap {
     let n = db.blocks as usize;
     let mut s = Scanner {
         db,
+        claimed: 0,
+        progress,
         owner: vec![0; n],
         fill: vec![0; n],
         globals: Vec::new(),
@@ -163,7 +212,7 @@ pub fn scan(db: &Database) -> BlockMap {
     }
 }
 
-impl<'a> Scanner<'a> {
+impl<'a, 'p> Scanner<'a, 'p> {
     fn catalog(&mut self) {
         let db = self.db;
         let mut i = CATALOG_BLOCK;
@@ -204,6 +253,10 @@ impl<'a> Scanner<'a> {
             return false;
         }
         let g = self.global_index(name);
+        self.claimed += 1;
+        if self.claimed & 0x3ffff == 0 {
+            (self.progress)(self.claimed, self.db.blocks as u64);
+        }
         self.owner[idx] = g;
         self.fill[idx] = fill.unwrap_or_else(|| {
             // Round half up, like `$justify(x, 0, 0)` does.
@@ -395,6 +448,21 @@ mod tests {
             .iter()
             .map(|(name, root)| wide(0, 0, name.as_bytes(), &root.to_le_bytes()))
             .collect()
+    }
+
+    #[test]
+    fn grouping_picks_the_dominant_global_and_averages_fill() {
+        let mut m = BlockMap::empty(10);
+        m.globals = vec!["a".into(), "b".into()];
+        // cell 1 = blocks 1-4: a, a, b, free -> a (2 of 3); cell 2 = 5-8: b only; cell 3 = 9-10: free
+        for (n, o, f) in [(1, 1, 80), (2, 1, 40), (3, 2, 100), (5, 2, 60), (8, 2, 20)] {
+            m.owner[n - 1] = o;
+            m.fill[n - 1] = f;
+        }
+        let g = m.grouped(4);
+        assert_eq!(g[0], vec![(1, 55)]); // (80 + 40 + 100) / 4
+        assert_eq!(g[1], vec![(2, 20)]); // (60 + 20) / 4
+        assert_eq!(m.grouped(1)[1], vec![(3, 100), (5, 60), (8, 20)]);
     }
 
     #[test]

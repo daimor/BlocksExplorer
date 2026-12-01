@@ -65,6 +65,11 @@ pub struct Database {
 impl Database {
     /// Opens a database file, or a database directory containing `IRIS.DAT` / `CACHE.DAT`.
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with(path, &mut |_, _| {})
+    }
+
+    /// Like [`open`](Self::open), reporting how many blocks have been indexed so far.
+    pub fn open_with(path: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<Self> {
         let path = if path.is_dir() {
             ["IRIS.DAT", "CACHE.DAT"]
                 .iter()
@@ -77,16 +82,16 @@ impl Database {
         let file = File::open(&path).with_context(|| format!("cannot open {}", path.display()))?;
         // SAFETY: the file is only read; a concurrent writer can at worst yield an inconsistent map.
         let mmap = unsafe { Mmap::map(&file)? };
-        Self::from_data(Data::Mapped(mmap))
+        Self::from_data(Data::Mapped(mmap), progress)
             .with_context(|| format!("{} is not a usable database", path.display()))
     }
 
     /// Builds a database from the bytes of a database file.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
-        Self::from_data(Data::Owned(bytes))
+        Self::from_data(Data::Owned(bytes), &mut |_, _| {})
     }
 
-    fn from_data(data: Data) -> Result<Self> {
+    fn from_data(data: Data, progress: &mut dyn FnMut(u64, u64)) -> Result<Self> {
         let mmap = data.bytes();
         if mmap.len() < BLOCK_SIZE * 4 {
             bail!("file is too small to be a database");
@@ -113,6 +118,9 @@ impl Database {
         let mut links = vec![0u32; n + 1];
         let mut linked = vec![false; n + 1];
         for i in 1..=n {
+            if i & 0x3ffff == 0 {
+                progress(i as u64, n as u64);
+            }
             let o = (i - 1) * block_size;
             let t = mmap[o + 4];
             types[i] = t;

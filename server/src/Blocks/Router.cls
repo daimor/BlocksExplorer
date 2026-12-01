@@ -9,6 +9,7 @@ XData UrlMap
     <Route Url="(?:/rest)?/websocket" Method="GET" Call="WebSocket"/>
     <Route Url="(?:/rest)?/dblist" Method="GET" Call="DBList"/>
     <Route Url="(?:/rest)?/ping" Method="GET" Call="Ping"/>
+    <Route Url="(?:/rest)?/map" Method="GET" Call="MapData"/>
     <Route Url="(?:/rest)?/block/:block" Method="GET" Call="BlockInfo"/>
     <Route Url="(?:/rest)?/block/:block" Method="POST" Call="BlockInfo"/>
     <Route Url="/((?!rest/).*)" Method="GET" Call="GetStatic"/>
@@ -83,6 +84,128 @@ ClassMethod GetStatic(pName As %String = "") As %Status
         quit stream.OutputToDevice()
     }
     quit $$$OK
+}
+
+/// Location of the standalone map reader (see blocksmap/). Not every image has it.
+Parameter BlocksMapBin = "/usr/local/bin/blocksmap";
+
+/// How many cells the page can draw; databases with more blocks are shown grouped.
+Parameter DefaultMaxCells = 60000;
+
+/// Finds one of this instance's databases (mounted or not) by directory, comparing normalized and ignoring case, so
+/// "/db/test" finds "/db/test/". Returns its directory as the instance knows it, or "" when there is
+/// no such database. Never accepts an arbitrary path.
+ClassMethod FindDatabase(directory As %String) As %String
+{
+    new $namespace
+    znspace "%SYS"
+
+    quit:directory="" ""
+    set wanted = $zconvert(##class(%File).NormalizeDirectory(directory),"L")
+    set found = ""
+    // The same two sources as the database list of the page: configured databases (mounted or
+    // not) and mounted ones that are not configured.
+    for class = "Config.Databases", "SYS.Database" {
+        set statement = ##class(%SQL.Statement).%New()
+        do statement.%PrepareClassQuery(class,"List")
+        set rset = statement.%Execute()
+        while rset.%Next() {
+            set dir = rset.%Get("Directory")
+            if $zconvert(##class(%File).NormalizeDirectory(dir),"L")=wanted {
+                set found = dir
+                quit
+            }
+        }
+        quit:found'=""
+    }
+    quit found
+}
+
+/// Temporary file of a map job: the JSON result ("json") or the progress report ("progress").
+ClassMethod JobFile(job As %String, kind As %String) As %String
+{
+    set probe = ##class(%File).TempFilename("tmp")
+    set dir = ##class(%File).GetDirectory(probe)
+    do ##class(%File).Delete(probe)
+    quit ##class(%File).NormalizeFilename("blocksmap-"_job_"."_kind, dir)
+}
+
+/// A new job name: letters and digits only, so that it is safe in a file name.
+ClassMethod NewJob() As %String
+{
+    quit $translate($system.Util.CreateGUID(),"{}-")
+}
+
+/// Block map of one database as JSON, produced by the `blocksmap` program that reads the database
+/// file directly.
+///
+/// * `?directory=...` runs it now and answers with the result. Fine for small databases; large ones
+///   are started over the WebSocket instead (`map_start`), which reports progress.
+/// * `?job=...` answers with the result of a finished WebSocket job, once.
+///
+/// Answers 501 when the program is not installed, so the page falls back to collecting the map
+/// block by block over the WebSocket.
+ClassMethod MapData() As %Status
+{
+    #dim %response As %CSP.Response
+
+    set bin = ..#BlocksMapBin
+    if '##class(%File).Exists(bin) {
+        set %response.Status = "501 Not Implemented"
+        quit $$$OK
+    }
+
+    set job = %request.Get("job")
+    if job'="" {
+        quit ..SendJob(job)
+    }
+
+    set dbDir = ..FindDatabase(%request.Get("directory"))
+    if dbDir="" {
+        set %response.Status = "404 Not Found"
+        write "database not found: "_%request.Get("directory")
+        quit $$$OK
+    }
+
+    set maxCells = +%request.Get("maxCells")
+    set:maxCells<=0 maxCells = ..#DefaultMaxCells
+    set out = ##class(%File).TempFilename("json")
+    set rc = $zf(-100, "", bin, dbDir, "--json", out, "--max-cells", maxCells)
+    if rc'=0 {
+        do ##class(%File).Delete(out)
+        set %response.Status = "500 Internal Server Error"
+        quit $$$OK
+    }
+    quit ..SendFile(out)
+}
+
+ClassMethod SendJob(job As %String) As %Status
+{
+    #dim %response As %CSP.Response
+    if job'?1.AN {
+        set %response.Status = "404 Not Found"
+        quit $$$OK
+    }
+    set out = ..JobFile(job, "json")
+    if '##class(%File).Exists(out) {
+        set %response.Status = "404 Not Found"
+        quit $$$OK
+    }
+    do ##class(%File).Delete(..JobFile(job, "progress"))
+    quit ..SendFile(out)
+}
+
+/// Sends a file as JSON and removes it.
+ClassMethod SendFile(file As %String) As %Status
+{
+    #dim %response As %CSP.Response
+    set stream = ##class(%Stream.FileBinary).%New()
+    set stream.Filename = file
+    set %response.ContentType = "application/json"
+    set sc = stream.OutputToDevice()
+    kill stream
+    do ##class(%File).Delete(file)
+    quit sc
 }
 
 ClassMethod Ping() As %Status

@@ -1,8 +1,8 @@
 services:
   server:
     build:
-      context: server
-      dockerfile: Dockerfile.iris
+      context: .
+      dockerfile: server/Dockerfile.iris
     command: --check-caps false
     ports:
       - 1972
@@ -10,6 +10,7 @@ services:
     volumes:
 #      - ~/iris.key:/usr/irissys/mgr/iris.key
       - ./server/src:/opt/blocks/src
+      - ./IRIS.DAT:/opt/demo/IRIS.DAT
   web:
     environment:
       - DB_PORT=52773

@@ -18,6 +18,11 @@ Database Blocks Explorer for InterSystems IRIS/Caché
 ##### Fragmentation map
 + Shows every block with the same colour for every globals;
 + Legend for globals;
++ In the IRIS image the map is read straight from the database file by [`blocksmap`](#blocksmap-map-generator-in-rust)
+  (`/rest/map`). The server runs it in the background and the page shows a progress bar; databases with more than
+  60,000 blocks are drawn grouped (one cell stands for several blocks, hover shows the range), so a database of any
+  size stays drawable. Images without the program (Caché)
+  collect the map block by block through IRIS, as before;
 
 #### Run with Docker
 You need license key for Caché or IRIS on RedHat systems.
@@ -134,12 +139,32 @@ cd blocksmap && cargo build --release
 | `-o, --output` | folder for `BlocksMap.png` (default: current folder) |
 | `--cell-size`, `--cell-space`, `--show-fill` | same as `cellSize`, `cellSpace`, `showFill` above |
 | `--bmp`, `--no-png` | also write / skip the BMP |
-| `--stats` | print the number of blocks per global, then a summary of used, system and free space; draws nothing unless `-o` or `--bmp` is also given |
+| `--stats` | print a table per global and a space summary (see below); draws nothing unless `-o` or `--bmp` is also given |
+| `--top N` | with `--stats`, list only the N largest globals |
+| `--json FILE` | write the map as JSON for the web UI (`-` for stdout) instead of drawing |
+| `--max-cells N` | with `--json`: at most N cells; larger databases are grouped, each cell standing for a run of blocks (the global with most blocks in it, fill averaged) |
+| `--progress FILE` | keep this JSON file updated with the scan progress; deleting the file stops the scan |
 | `--dump FILE` | write `block\|global\|fill` for every mapped block instead of drawing |
 
 The picture is the same as before: BMP files are byte for byte identical to the ones `Blocks.BlocksMap`
 produced, PNG files are pixel for pixel identical to the converted ones (red and blue are swapped
 compared to what you might expect; that is how the old generator wrote the file and it is kept on purpose).
+#### `--stats`
+
+One row per global, largest first:
+
+| Column | Meaning |
+|--------|---------|
+| `blocks`, `MiB` | blocks the global owns (data, pointer and big string blocks) and their size |
+| `fill%` | average fill of its blocks that are not big strings |
+| `frag%` | share of right links between data blocks that do **not** lead forward to a block at most 16 blocks away. 0% is a global stored in one sequential run, near 100% is scattered all over the file |
+| `avg jump` | average distance of those links, in blocks |
+| `reclaim MiB` | estimate of what compacting this global to 90% fill would free |
+
+Below the table: blocks in globals / system / free, the space a truncate could return (free blocks at the end of the file),
+free blocks inside the file, the unused bytes inside blocks of globals, and a histogram of block fill. Fragmentation
+and reclaim are indicators, not measurements of what a real compaction would achieve.
+
 Scanning takes well under a second for the system databases and about 20 seconds for a 10 GB database
 (1.3 million blocks) read cold from disk.
 

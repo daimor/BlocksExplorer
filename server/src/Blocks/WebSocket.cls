@@ -9,6 +9,16 @@ Property ChildPID As %Integer;
 
 Property Event As %String;
 
+/// Map job started by `map_start`: its name, the last progress text sent, and when it last changed.
+Property MapJob As %String;
+
+Property MapSent As %String;
+
+Property MapChanged As %Integer;
+
+/// Name of a finished job whose result the page has not fetched yet.
+Property MapReady As %String;
+
 Method ResourceNameGet() As %String
 {
 	set resName = "blocks" _ $job
@@ -42,6 +52,7 @@ Method Server() As %Status
             }
             if timeouted {
                 set sc = ..SendBlocksData()
+                do ..SendMapProgress()
             } else {
                 set sc = ..Action(data)
             }
@@ -119,6 +130,10 @@ Method Action(obj As %DynamicObject) As %Status
         set data = ##class(%DynamicArray).%New()
         if action="ping" {
             set sc=..Write(action, "pong")
+        } elseif action="map_start" {
+            do ..StartMap(obj.data.directory, obj.data.maxCells)
+        } elseif action="map_cancel" {
+            do ..CancelMap()
         } elseif $p(action,"_")="blocks" {
             set asTree=($piece(action,"_",2)="tree")
 
@@ -139,7 +154,99 @@ Method Action(obj As %DynamicObject) As %Status
 
 Method OnPostServer() As %Status
 {
+    do ..CancelMap()
     Quit $$$OK
+}
+
+/// Starts the `blocksmap` program for a database in the background. It keeps a progress file up to
+/// date, which `SendMapProgress` forwards to the page; deleting that file stops the program.
+Method StartMap(directory As %String, maxCells As %Integer = 0)
+{
+    do ..CancelMap()
+
+    set bin = ##class(Blocks.Router).#BlocksMapBin
+    if '##class(%File).Exists(bin) {
+        do ..Write("map_unavailable", "")
+        quit
+    }
+    set dbDir = ##class(Blocks.Router).FindDatabase(directory)
+    if dbDir="" {
+        do ..Write("map_error", {"message":("database not found: "_directory)})
+        quit
+    }
+
+    set job = ##class(Blocks.Router).NewJob()
+    set progress = ##class(Blocks.Router).JobFile(job, "progress")
+    set out = ##class(Blocks.Router).JobFile(job, "json")
+    set file = ##class(%Stream.FileCharacter).%New()
+    set file.Filename = progress
+    do file.Write("{""state"":""queued"",""phase"":""start"",""done"":0,""total"":0,""message"":""""}")
+    do file.%Save()
+    kill file
+
+    set:maxCells<=0 maxCells = ##class(Blocks.Router).#DefaultMaxCells
+    set rc = $zf(-100, "/ASYNC", bin, dbDir, "--json", out, "--max-cells", maxCells, "--progress", progress)
+    set ..MapJob = job
+    set ..MapSent = ""
+    set ..MapChanged = $zhorolog
+}
+
+/// Forwards the progress of the running map job to the page. Called on every idle tick.
+Method SendMapProgress()
+{
+    quit:..MapJob=""
+    set progress = ##class(Blocks.Router).JobFile(..MapJob, "progress")
+    if '##class(%File).Exists(progress) {
+        set ..MapJob = ""
+        quit
+    }
+    set file = ##class(%Stream.FileCharacter).%New()
+    set file.Filename = progress
+    set text = file.Read(2000)
+    kill file
+
+    if text=..MapSent {
+        // Nothing new for a long time: the program died without saying so.
+        if $zhorolog-..MapChanged>300 {
+            do ..Write("map_error", {"message":"the scan stopped responding"})
+            do ..CancelMap()
+        }
+        quit
+    }
+    set ..MapSent = text
+    set ..MapChanged = $zhorolog
+    try {
+        set info = ##class(%DynamicObject).%FromJSON(text)
+    } catch {
+        // Caught between two writes; the next tick will see the whole file.
+        set ..MapSent = ""
+        quit
+    }
+    set state = info.state
+    if state="done" {
+        set ..MapReady = ..MapJob
+        set job = ..MapJob
+        set ..MapJob = ""
+        do ..Write("map_done", {"job":(job)})
+    } elseif state="error" {
+        do ..Write("map_error", {"message":(info.message)})
+        do ..CancelMap()
+    } else {
+        do ..Write("map_progress", info)
+    }
+}
+
+/// Stops the running map job (its program exits once the progress file is gone) and removes what it left.
+Method CancelMap()
+{
+    for job = ..MapJob, ..MapReady {
+        continue:job=""
+        do ##class(%File).Delete(##class(Blocks.Router).JobFile(job, "progress"))
+        do ##class(%File).Delete(##class(Blocks.Router).JobFile(job, "json"))
+    }
+    set ..MapJob = ""
+    set ..MapReady = ""
+    set ..MapSent = ""
 }
 
 ClassMethod GetBlocks(aDirectory As %String = "", aAsTree As %Boolean = 0, ResourceName As %String = "")
